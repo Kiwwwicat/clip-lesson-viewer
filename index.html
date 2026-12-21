@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>수업 자료 뷰어</title>
+<meta name="theme-color" content="#fff6ea">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="수업자료">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-64.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="toolbar">
+  <button id="btnFiles" class="narrow-only">목록</button>
+  <label class="btn primary" title="iCloud Drive 등에서 .clip 파일을 골라 앱에 넣습니다">＋ 파일 가져오기
+    <input type="file" id="fileInput" accept=".clip" multiple hidden>
+  </label>
+  <button id="btnFolder" hidden title="PC 폴더를 연결하면 열 때마다 새 파일을 자동으로 읽습니다">폴더 연결</button>
+  <span class="sep"></span>
+  <button id="btnOrig" aria-pressed="false" title="클립스튜디오가 저장한 완성 미리보기와 번갈아 보기">원본 미리보기</button>
+  <button id="btnFit">화면 맞춤</button>
+  <button id="btnPng">PNG 저장</button>
+  <span class="spacer"></span>
+  <button id="btnMenu">설정</button>
+  <button id="btnLayers" class="narrow-only">레이어</button>
+</header>
+
+<main>
+  <aside id="filesPanel" class="panel left">
+    <div class="banner pink">♥ 주차별 수업 자료</div>
+    <div id="fileList" class="list"></div>
+  </aside>
+
+  <section id="stage">
+    <div id="board">
+      <canvas id="view"></canvas>
+    </div>
+    <div id="empty" class="empty">
+      <p class="big">♥</p>
+      <p>왼쪽 목록에서 파일을 고르거나<br>'＋ 파일 가져오기'로 .clip 파일을 넣어 주세요.</p>
+      <p class="hint">아이패드: 파일 앱의 iCloud Drive 폴더에서 여러 개를 한꺼번에 고를 수 있어요.</p>
+    </div>
+    <div id="progress" hidden><div id="progressBar"></div></div>
+  </section>
+
+  <aside id="layersPanel" class="panel right">
+    <div class="banner mint">♥ 레이어</div>
+    <div id="layerList" class="list"></div>
+    <div class="row">
+      <button id="allOn">모두 켜기</button>
+      <button id="allOff">모두 끄기</button>
+      <button id="reset" title="파일에 저장된 표시 상태로">원래대로</button>
+    </div>
+    <div id="note" class="note"></div>
+  </aside>
+</main>
+<div id="scrim" hidden></div>
+
+<footer id="status">준비됨</footer>
+
+<dialog id="menu">
+  <form method="dialog">
+    <div class="banner pink">♥ 설정</div>
+    <label class="field">매주 수업 요일
+      <select id="weekday"></select>
+    </label>
+    <p class="small">주차는 그 달의 몇 번째 수업 요일인지로 셉니다. (예: 11/30 월 = 11월 5주차)</p>
+    <div class="row wrap">
+      <button type="button" id="exportSettings">설정 내보내기</button>
+      <label class="btn">설정 가져오기<input type="file" id="importSettings" accept=".json,application/json" hidden></label>
+    </div>
+    <p class="small">직접 지정한 주차, 수업 요일, 목록에서 뺀 파일을 파일로 옮겨 다른 기기(PC·아이패드)에 맞출 수 있어요.</p>
+    <details id="hiddenBox" class="small">
+      <summary id="hiddenSummary">목록에서 뺀 파일</summary>
+      <div id="hiddenList" class="col"></div>
+    </details>
+    <p class="small" id="storageInfo"></p>
+    <details class="small">
+      <summary>정보</summary>
+      <p>.clip 파일은 이 기기 안에만 저장되고 어디로도 보내지 않습니다.</p>
+      <p>글꼴: Galmuri (SIL OFL 1.1, fonts/Galmuri-LICENSE.txt) / SQLite: sql.js (MIT, vendor/sql.js-LICENSE.txt)</p>
+    </details>
+    <div class="row end"><button value="close" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="itemMenu">
+  <form method="dialog">
+    <div class="banner pink" id="itemTitle">파일</div>
+    <p class="small" id="itemInfo"></p>
+    <div class="col">
+      <button type="button" id="itemWeek">주차 직접 지정</button>
+      <button type="button" id="itemAuto">자동 분류로 되돌리기</button>
+      <button type="button" id="itemHide" class="danger">목록에서 빼기</button>
+      <p class="small">목록에서만 빠지고 파일은 지워지지 않아요. 설정에서 다시 보이게 할 수 있어요.</p>
+      <button value="close">닫기</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
