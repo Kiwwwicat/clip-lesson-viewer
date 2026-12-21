@@ -67,7 +67,8 @@ async function open({ reqId, buffer, maxCanvasPx, budgetPx }) {
   }
   if (!sqlite) throw new Error('레이어 정보(SQLite)를 찾지 못했습니다');
   const db = new SQL.Database(sqlite);
-  const ctx = { reqId, db, data, dv, ext };
+  // 망가진 파일이 메모리를 다 쓰지 않도록 레이어 하나의 디코딩 크기 상한 (축소 후 픽셀 수)
+  const ctx = { reqId, db, data, dv, ext, maxLayerPx: maxCanvasPx * 2 + 4e6 };
   current = ctx;
 
   const q = (sql, params = []) => {
@@ -78,6 +79,7 @@ async function open({ reqId, buffer, maxCanvasPx, budgetPx }) {
   ctx.q = q;
   const canvas = q('select CanvasWidth w, CanvasHeight h, CanvasRootFolder root from Canvas')[0];
   const W = Math.round(canvas.w), H = Math.round(canvas.h);
+  ctx.W = W; ctx.H = H;
   const cols = new Set(q('pragma table_info(Layer)').map((r) => r.name));
   const want = ['MainId', 'LayerName', 'LayerFolder', 'LayerVisibility', 'LayerOpacity', 'LayerComposite',
     'LayerClip', 'LayerOffsetX', 'LayerOffsetY', 'LayerRenderOffscrOffsetX', 'LayerRenderOffscrOffsetY',
@@ -91,7 +93,9 @@ async function open({ reqId, buffer, maxCanvasPx, budgetPx }) {
   const c8 = (v) => ((v || 0) >>> 0) >>> 24;
 
   const layers = []; // 픽셀 레이어 (디코딩 대상)
+  const placed = new Set(); // 트리에 이미 넣은 레이어 (순환·중복 참조 방지, 전체 공용)
   function build(id, depth) {
+    placed.add(id);
     const r = rows.get(id);
     const L = {
       id, name: r.LayerName || '', isFolder: !!g(r, 'LayerFolder'),
@@ -114,9 +118,7 @@ async function open({ reqId, buffer, maxCanvasPx, budgetPx }) {
     }
     if (!L.isFolder) layers.push([L, meta]);
     let child = g(r, 'LayerFirstChildIndex');
-    const seen = new Set();
-    while (child && rows.has(child) && !seen.has(child) && depth < 64) {
-      seen.add(child);
+    while (child && rows.has(child) && !placed.has(child) && depth < 64) {
       L.children.push(build(child, depth + 1));
       child = rows.get(child).LayerNextIndex || 0;
     }
@@ -126,7 +128,7 @@ async function open({ reqId, buffer, maxCanvasPx, budgetPx }) {
 
   // 해상도 고르기: 캔버스 픽셀 수와 (채워진 타일 수로 어림한) 메모리 예산 안에 드는 가장 큰 축소본
   let filled = 0;
-  for (const [, m] of layers) filled += countFilled(ctx, mipLevels(ctx, m.mip)[0]);
+  for (const [, m] of layers) filled += countFilled(ctx, mipLevels(ctx, m.mip)[0], [-m.x, -m.y, W - m.x, H - m.y]);
   let scale = 1;
   for (const s of [1, 0.5, 0.25, 0.125]) {
     scale = s;
@@ -209,9 +211,15 @@ function tiles(ctx, off) {
   return out;
 }
 
-function countFilled(ctx, level) {
+function countFilled(ctx, level, region) {
+  // 캔버스와 겹치는 채워진 타일 수 (해상도 고를 때 메모리 어림용)
   const off = level && offscreen(ctx, level.off);
-  return off ? tiles(ctx, off).length : 0;
+  if (!off) return 0;
+  const [rx0, ry0, rx1, ry1] = region;
+  return tiles(ctx, off).filter((t) => {
+    const x = (t.idx % off.bx) * TILE, y = Math.floor(t.idx / off.bx) * TILE;
+    return x < rx1 && x + TILE > rx0 && y < ry1 && y + TILE > ry0;
+  }).length;
 }
 
 async function inflate(u8) {
@@ -223,9 +231,18 @@ async function inflate(u8) {
 /* 오프스크린을 채워진 타일 범위만큼 디코딩. down(1·2·4·8)배로 줄이면서 읽는다
  * (원본 크기 배열을 만들지 않아 메모리를 아낀다. 색은 알파 가중 평균).
  * 반환 {x0, y0, w, h, rgba|alpha} (줄인 좌표) 또는 null */
-async function decodeOffscreen(ctx, off, mask, down = 1) {
-  const list = tiles(ctx, off);
+async function decodeOffscreen(ctx, off, mask, down = 1, region = null) {
+  let list = tiles(ctx, off);
   if (!list.length) return null;
+  if (region) {
+    // 캔버스와 겹치는 타일만 (region = 오프스크린 좌표의 캔버스 범위)
+    const [rx0, ry0, rx1, ry1] = region;
+    list = list.filter((t) => {
+      const x = (t.idx % off.bx) * TILE, y = Math.floor(t.idx / off.bx) * TILE;
+      return x < rx1 && x + TILE > rx0 && y < ry1 && y + TILE > ry0;
+    });
+    if (!list.length) return { outside: true };
+  }
   let tx0 = 1e9, ty0 = 1e9, tx1 = -1, ty1 = -1;
   for (const t of list) {
     const ty = Math.floor(t.idx / off.bx), tx = t.idx % off.bx;
@@ -235,6 +252,7 @@ async function decodeOffscreen(ctx, off, mask, down = 1) {
   const fx0 = tx0 * TILE, fy0 = ty0 * TILE; // 원본 좌표
   const fw = Math.min(off.w, (tx1 + 1) * TILE) - fx0, fh = Math.min(off.h, (ty1 + 1) * TILE) - fy0;
   const w = Math.ceil(fw / down), h = Math.ceil(fh / down);
+  if (!(w > 0 && h > 0) || w * h > ctx.maxLayerPx) throw new Error(`레이어가 너무 큽니다 (${w}x${h})`);
   const out = mask ? new Uint8Array(w * h) : new Uint8ClampedArray(w * h * 4);
   const T = TILE / down, area = down * down;
   // 타일을 몇 개씩 묶어 풀어서 동시에 들고 있는 압축 해제 데이터를 줄인다
@@ -276,15 +294,16 @@ async function decodeLayer(ctx, m, scale, cw, ch) {
   const off = base && offscreen(ctx, base.off);
   if (!off) return null;
   const down = Math.round(1 / scale);
-  const px = await decodeOffscreen(ctx, off, false, down);
+  const px = await decodeOffscreen(ctx, off, false, down, [-m.x, -m.y, ctx.W - m.x, ctx.H - m.y]);
   if (!px) return null;
+  if (px.outside) return { kind: 'outside' };
   const lx = Math.round(m.x / down) + px.x0, ly = Math.round(m.y / down) + px.y0;
 
   if (m.maskMip) {
     const mb = mipLevels(ctx, m.maskMip)[0];
     const moff = mb && offscreen(ctx, mb.off);
-    const mk = moff && await decodeOffscreen(ctx, moff, true, down);
-    if (mk) applyMask(px, lx, ly, mk, Math.round(m.mx / down) + mk.x0, Math.round(m.my / down) + mk.y0);
+    const mk = moff && await decodeOffscreen(ctx, moff, true, down, [-m.mx, -m.my, ctx.W - m.mx, ctx.H - m.my]);
+    if (mk && !mk.outside) applyMask(px, lx, ly, mk, Math.round(m.mx / down) + mk.x0, Math.round(m.my / down) + mk.y0);
   }
   let c = crop(px, lx, ly, cw, ch); // 캔버스 밖과 투명 영역 잘라내기
   if (!c) return { kind: alphaAny(px.rgba) ? 'outside' : 'empty' };
